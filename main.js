@@ -22,12 +22,16 @@ const ORIGIN = 'https://autobotssales.com';
 const PREFIX = '/api/shared-sandbox';
 const CHECKOUT_PAGE = 'https://telehub.to/checkout';
 const TYPE = 'Silver_Package';
-const packages = [500, 1000, 10000].map(cents => ({id:`credits_${cents}`, cents}));
+const packages = [
+  { id: "credits_500", name: "Silver", cents: 500 },
+  { id: "credits_1000", name: "Gold", cents: 1000 },
+  { id: "credits_10000", name: "Sponsor", cents: 10000 }
+];
 function sign(value, secret) { return crypto.createHmac('sha256', secret).update(value).digest('hex'); }
 function equal(a,b) { return typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b)); }
 function makeToken(id, secret, now=Date.now()) { const payload = Buffer.from(JSON.stringify({id, exp:now+300000})).toString('base64url'); return `${payload}.${sign(payload,secret)}`; }
 function readToken(token, secret, now=Date.now()) { try { const [payload, mac, extra] = String(token).split('.'); if(extra || !equal(mac,sign(payload,secret))) return null; const v=JSON.parse(Buffer.from(payload,'base64url')); return typeof v.id==='string' && v.id.startsWith('cs_test_') && Number.isFinite(v.exp) && v.exp>now ? v.id:null; } catch { return null; } }
-function validSession(s) { const pkg=packages.find(p=>p.id===s?.metadata?.package_id); return s?.livemode===false && s.mode==='payment' && s.metadata?.type===TYPE && typeof s.metadata?.user_id==='string' && s.metadata.user_id.length>0 && s.client_reference_id===s.metadata.user_id && s.currency==='usd' && pkg && s.amount_total===pkg.cents && s.amount_subtotal===pkg.cents ? pkg:null; }
+function validSwhat ession(s) { const pkg=packages.find(p=>p.id===s?.metadata?.package_id); return s?.livemode===false && s.mode==='payment' && s.metadata?.type===TYPE && typeof s.metadata?.user_id==='string' && s.metadata.user_id.length>0 && s.client_reference_id===s.metadata.user_id && s.currency==='usd' && pkg && s.amount_total===pkg.cents && s.amount_subtotal===pkg.cents ? pkg:null; }
 function paidSession(s) { return validSession(s) && s.status==='complete' && s.payment_status==='paid'; }
 function mount(app, env=process.env) {
   const express=require('express'); const Stripe=require('stripe');
