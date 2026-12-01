@@ -3,6 +3,75 @@ const { createClient } = require("@supabase/supabase-js")
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY)
 const app = express()
 
+// Independent sandbox integration (test only).
+const independentSandbox = (() => {
+const bridge = (() => {
+const crypto=require('node:crypto');
+function mac(secret, purpose, timestamp, body){return crypto.createHmac('sha256',secret).update(JSON.stringify([purpose,timestamp,body])).digest('hex');}
+function headers(secret,purpose,body){const timestamp=String(Date.now());return {'Content-Type':'application/json','X-Bridge-Time':timestamp,'X-Bridge-Signature':mac(secret,purpose,timestamp,body)};}
+function verify(req,secret,purpose){const t=req.get('X-Bridge-Time'),s=req.get('X-Bridge-Signature');if(!/^\d{13}$/.test(t||'')||Math.abs(Date.now()-Number(t))>300000||! /^[a-f0-9]{64}$/.test(s||''))return false;return crypto.timingSafeEqual(Buffer.from(s,'hex'),Buffer.from(mac(secret,purpose,t,req.body),'hex'));}
+function origin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.href===u.origin+'/'?u.origin:null;}catch{return null;}}
+return {headers,verify,origin};
+
+})();
+'use strict';
+// Test-only checkout. No production database writes or live Stripe client.
+const crypto = require('node:crypto');
+
+const ORIGIN = 'https://autobotssales.com';
+const PREFIX = '/api/shared-sandbox';
+const TYPE = 'autobotssales_sandbox_credit_test_v1';
+const packages = [500, 1000, 10000].map(cents => ({id:`credits_${cents}`, cents}));
+function sign(value, secret) { return crypto.createHmac('sha256', secret).update(value).digest('hex'); }
+function equal(a,b) { return typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b)); }
+function makeToken(id, secret, now=Date.now()) { const payload = Buffer.from(JSON.stringify({id, exp:now+300000})).toString('base64url'); return `${payload}.${sign(payload,secret)}`; }
+function readToken(token, secret, now=Date.now()) { try { const [payload, mac, extra] = String(token).split('.'); if(extra || !equal(mac,sign(payload,secret))) return null; const v=JSON.parse(Buffer.from(payload,'base64url')); return typeof v.id==='string' && v.id.startsWith('cs_test_') && Number.isFinite(v.exp) && v.exp>now ? v.id:null; } catch { return null; } }
+function validSession(s) { const pkg=packages.find(p=>p.id===s?.metadata?.package_id); return s?.livemode===false && s.mode==='payment' && s.metadata?.type===TYPE && typeof s.metadata?.user_id==='string' && s.metadata.user_id.length>0 && s.client_reference_id===s.metadata.user_id && s.currency==='usd' && pkg && s.amount_total===pkg.cents && s.amount_subtotal===pkg.cents ? pkg:null; }
+function paidSession(s) { return validSession(s) && s.status==='complete' && s.payment_status==='paid'; }
+function mount(app, env=process.env) {
+  const express=require('express'); const Stripe=require('stripe');
+  const router=express.Router();
+  const prices=Object.fromEntries(packages.map(p=>[p.id,env[`SHARED_TEST_PRICE_${p.cents/100}`]]));
+  let base; try { const u=new URL(env.SHARED_SANDBOX_BASE_URL); if(u.protocol==='https:' && !u.username && !u.password && u.pathname==='/' && !u.search && !u.hash) base=u.origin; } catch {}
+  const callbackBase=bridge.origin(env.AUTOBOTS_BACKEND_URL);
+  const enabled=Boolean(env.SHARED_SANDBOX_ENABLED==='true' && env.SHARED_TEST_STRIPE_KEY?.startsWith('sk_test_') && env.SHARED_TEST_WEBHOOK_SECRET?.startsWith('whsec_') && env.SHARED_SANDBOX_TOKEN_SECRET?.length>=32 && env.SHARED_BRIDGE_SECRET?.length>=32 && base && callbackBase && Object.values(prices).some(v=>v?.startsWith('price_')));
+  const stripe=enabled?new Stripe(env.SHARED_TEST_STRIPE_KEY):null;
+  router.use((req,res,next)=>{res.set('Cache-Control','no-store'); res.set('Referrer-Policy','no-referrer'); res.set('X-Content-Type-Options','nosniff'); res.set('X-Frame-Options','DENY'); res.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); res.vary('Origin'); if(req.get('Origin')===ORIGIN) {res.set('Access-Control-Allow-Origin',ORIGIN); res.set('Access-Control-Allow-Headers','Authorization, Content-Type'); res.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');} if(req.method==='OPTIONS') return res.sendStatus(req.get('Origin')===ORIGIN?204:403); next();});
+  router.get('/packages',(_req,res)=>res.json({sandboxAvailable:enabled,cardPaymentsAvailable:false,packages:packages.filter(p=>prices[p.id]?.startsWith('price_')).map(p=>({id:p.id,usd:p.cents/100}))}));
+  router.use((req,res,next)=>enabled?next():res.status(503).json({error:'Shared sandbox unavailable'}));
+  function fail(res,e){console.error('[shared sandbox]',e?.code||e?.type||'request_failed');return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
+  async function checkLines(s,pkg) {const lines=await stripe.checkout.sessions.listLineItems(s.id,{limit:2});return !lines.has_more && lines.data.length===1 && lines.data[0].quantity===1 && lines.data[0].price?.id===prices[pkg.id] && lines.data[0].amount_total===pkg.cents;}
+  router.post('/webhook',express.raw({type:'application/json',limit:'256kb'}),async(req,res)=>{
+    let event; try {event=stripe.webhooks.constructEvent(req.body,req.get('stripe-signature'),env.SHARED_TEST_WEBHOOK_SECRET);} catch {return res.sendStatus(400);}
+    if(event.livemode!==false)return res.sendStatus(400);
+    if(event.type!=='checkout.session.completed'||event.data.object.metadata?.type!==TYPE)return res.sendStatus(200);
+    try {const s=await stripe.checkout.sessions.retrieve(event.data.object.id); const pkg=paidSession(s); if(!pkg||!(await checkLines(s,pkg)))return res.sendStatus(400);
+      const body={orderId:s.metadata.order_id,userId:s.metadata.user_id,packageId:pkg.id,sessionId:s.id,cents:pkg.cents,test:true};
+      if(!body.orderId)return res.sendStatus(400);
+      const ack=await fetch(callbackBase+'/api/bridge-sandbox/notify',{method:'POST',headers:bridge.headers(env.SHARED_BRIDGE_SECRET,'notify',body),body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+      if(!ack.ok)throw new Error('Callback rejected');
+      // Mark verified only after the independent backend acknowledges.
+      if(s.metadata.webhook_verified!=='yes') await stripe.checkout.sessions.update(s.id,{metadata:{webhook_verified:'yes'}});
+      return res.sendStatus(200);
+    }catch(e){return fail(res,e);}
+  });
+  router.post('/checkout',express.json({limit:'8kb'}),async(req,res)=>{try {if(!bridge.verify(req,env.SHARED_BRIDGE_SECRET,'create'))return res.sendStatus(403); const {userId,orderId}=req.body; if(!/^[0-9a-f-]{36}$/i.test(userId||'')||!/^test_[0-9a-f-]{36}$/i.test(orderId||''))return res.sendStatus(400); const pkg=packages.find(p=>p.id===req.body?.packageId); if(!pkg||!prices[pkg.id])return res.status(400).json({error:'Test package not configured'});
+    const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']}); if(price.livemode!==false||!price.active||price.type!=='one_time'||price.currency!=='usd'||price.unit_amount!==pkg.cents||!price.product?.active||price.product.name!==`AutoBotsSales ${pkg.cents} Test Credits`)return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});
+    const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`${ORIGIN}/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`${ORIGIN}/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
+    return res.json({sessionId:session.id,checkoutUrl:`${base}${PREFIX}/launch?token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
+  }catch(e){return fail(res,e);}});
+  router.get('/launch',async(req,res)=>{try {const id=readToken(req.query.token,env.SHARED_SANDBOX_TOKEN_SECRET);if(!id)return res.sendStatus(403); const s=await stripe.checkout.sessions.retrieve(id); const pkg=validSession(s);if(!pkg||s.status!=='open'||!s.url)return res.sendStatus(410); const url=new URL(s.url);if(url.origin!=='https://checkout.stripe.com')return res.sendStatus(400);
+    const href=url.href.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AutoBotsSales sandbox checkout</title><style>body{font:16px system-ui;max-width:440px;margin:80px auto;padding:24px;color:#172033}a{display:block;background:#172033;color:white;padding:16px;text-align:center;border-radius:8px;text-decoration:none}</style><h1>AutoBotsSales test checkout</h1><p>Hosted on shared infrastructure. Test payment only — no real charge or wallet credit.</p><h2>$${(pkg.cents/100).toFixed(2)}</h2><p>${pkg.cents} simulated credits</p><a href="${href}">Continue to Stripe test checkout</a></html>`);
+  }catch(e){return fail(res,e);}});
+  app.use(PREFIX,router);
+}
+return {mount,makeToken,readToken,validSession,paidSession,TYPE};
+
+})();
+
+independentSandbox.mount(app);
+
+
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "https://telehub.to")
   res.header("Access-Control-Allow-Methods","GET, POST, DELETE, OPTIONS")
@@ -322,9 +391,24 @@ const RANK_PRICE_IDS = {
 }
 
 
+// Authenticate the caller before accessing Stripe billing or listing purchases.
+async function requireStripeListingUser(req, res) {
+  const match = /^Bearer (.+)$/i.exec(req.headers.authorization || "")
+  if (!match) { res.status(401).json({ error: "Authentication required" }); return null }
+  const { data: { user }, error } = await supabaseAdmin.auth.getUser(match[1])
+  if (error || !user) { res.status(401).json({ error: "Invalid session" }); return null }
+  if (req.body?.user_id && req.body.user_id !== user.id) {
+    res.status(403).json({ error: "User mismatch" }); return null
+  }
+  return user
+}
+
 app.post("/api/stripe/create-billing-portal", async (req, res) => {
   try {
-    const { listing_id, user_id } = req.body
+    const user = await requireStripeListingUser(req, res)
+    if (!user) return
+    const { listing_id } = req.body
+    const user_id = user.id
 
     const { data: listing, error } = await supabaseAdmin
       .from("channel_listings")
@@ -352,10 +436,13 @@ app.post("/api/stripe/create-billing-portal", async (req, res) => {
 
 app.post("/api/stripe/create-rank-checkout", async (req, res) => {
   try {
-    const { listing_id, rank, user_id } = req.body
+    const user = await requireStripeListingUser(req, res)
+    if (!user) return
+    const { listing_id, rank } = req.body
+    const user_id = user.id
 
     const cleanRank = String(rank || "").toLowerCase()
-    const priceId = RANK_PRICE_IDS[cleanRank]
+    const priceId = Object.prototype.hasOwnProperty.call(RANK_PRICE_IDS, cleanRank) ? RANK_PRICE_IDS[cleanRank] : null
 
     if (!listing_id || !user_id || !priceId) {
       return res.status(400).json({ error: "Missing listing, user, or rank." })
