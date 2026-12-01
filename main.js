@@ -86,7 +86,7 @@ function mount(app, env=process.env) {
       const pkg=validSession(s);
       if(!pkg||s.status!=='open'||!s.url||!(await checkLines(s,pkg)))return res.status(410).json({error:'Checkout no longer available.'});
       const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']});
-      if(price.livemode!==false||!price.active||price.type!=='one_time'||price.currency!=='usd'||price.unit_amount!==pkg.cents||!price.product?.active||price.product.name!==`AutoBotsSales ${pkg.cents} Test Credits`)return res.status(409).json({error:'Test product configuration mismatch.'});
+      if(price.livemode!==false||!price.active||price.type!=='one_time'||price.currency!=='usd'||price.unit_amount!==pkg.cents||!price.product?.active||price.product.name!==`Silver`)return res.status(409).json({error:'Test product configuration mismatch.'});
       const url=new URL(s.url);if(url.origin!=='https://checkout.stripe.com')return res.sendStatus(400);
       return res.json({merchant:'AutoBotsSales',sandbox:true,currency:'usd',cents:pkg.cents,credits:pkg.cents,checkoutUrl:url.href});
     }catch(e){return fail(res,e);}
