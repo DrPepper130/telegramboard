@@ -20,6 +20,7 @@ const crypto = require('node:crypto');
 
 const ORIGIN = 'https://autobotssales.com';
 const PREFIX = '/api/shared-sandbox';
+const CHECKOUT_PAGE = 'https://telehub.to/checkout';
 const TYPE = 'autobotssales_sandbox_credit_test_v1';
 const packages = [500, 1000, 10000].map(cents => ({id:`credits_${cents}`, cents}));
 function sign(value, secret) { return crypto.createHmac('sha256', secret).update(value).digest('hex'); }
@@ -36,7 +37,7 @@ function mount(app, env=process.env) {
   const callbackBase=bridge.origin(env.AUTOBOTS_BACKEND_URL);
   const enabled=Boolean(env.SHARED_SANDBOX_ENABLED==='true' && env.SHARED_TEST_STRIPE_KEY?.startsWith('sk_test_') && env.SHARED_TEST_WEBHOOK_SECRET?.startsWith('whsec_') && env.SHARED_SANDBOX_TOKEN_SECRET?.length>=32 && env.SHARED_BRIDGE_SECRET?.length>=32 && base && callbackBase && Object.values(prices).some(v=>v?.startsWith('price_')));
   const stripe=enabled?new Stripe(env.SHARED_TEST_STRIPE_KEY):null;
-  router.use((req,res,next)=>{res.set('Cache-Control','no-store'); res.set('Referrer-Policy','no-referrer'); res.set('X-Content-Type-Options','nosniff'); res.set('X-Frame-Options','DENY'); res.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); res.vary('Origin'); if(req.get('Origin')===ORIGIN) {res.set('Access-Control-Allow-Origin',ORIGIN); res.set('Access-Control-Allow-Headers','Authorization, Content-Type'); res.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');} if(req.method==='OPTIONS') return res.sendStatus(req.get('Origin')===ORIGIN?204:403); next();});
+  router.use((req,res,next)=>{res.set('Cache-Control','no-store'); res.set('Referrer-Policy','no-referrer'); res.set('X-Content-Type-Options','nosniff'); res.set('X-Frame-Options','DENY'); res.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"); res.vary('Origin'); if([ORIGIN,'https://telehub.to'].includes(req.get('Origin'))) {res.set('Access-Control-Allow-Origin',req.get('Origin')); res.set('Access-Control-Allow-Headers','Authorization, Content-Type'); res.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');} if(req.method==='OPTIONS') return res.sendStatus([ORIGIN,'https://telehub.to'].includes(req.get('Origin'))?204:403); next();});
   router.get('/packages',(_req,res)=>res.json({sandboxAvailable:enabled,cardPaymentsAvailable:false,packages:packages.filter(p=>prices[p.id]?.startsWith('price_')).map(p=>({id:p.id,usd:p.cents/100}))}));
   router.use((req,res,next)=>enabled?next():res.status(503).json({error:'Shared sandbox unavailable'}));
   function fail(res,e){console.error('[shared sandbox]',e?.code||e?.type||'request_failed');return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
@@ -66,13 +67,29 @@ function mount(app, env=process.env) {
       if(!pkg||!prices[pkg.id]){console.warn('[shared sandbox] test package not configured');return res.status(400).json({error:'Test package not configured'});}
       stage='price_retrieval';console.info('[shared sandbox] authenticated request',{orderId,packageId:pkg.id});
       const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']});
-      const checks={testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`Silver`};
+      const checks={testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`AutoBotsSales ${pkg.cents} Test Credits`};
       if(!Object.values(checks).every(Boolean)){console.warn('[shared sandbox] test price validation rejected',{orderId,...checks});return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});}
       stage='session_creation';
       const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`${ORIGIN}/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`${ORIGIN}/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
       console.info('[shared sandbox] test checkout created',{orderId});
-      return res.json({sessionId:session.id,checkoutUrl:`${base}${PREFIX}/launch?token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
+      return res.json({sessionId:session.id,checkoutUrl:`${CHECKOUT_PAGE}#token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
     }catch(e){const allowedCodes=['resource_missing','api_key_expired','account_invalid','permission_denied','parameter_invalid_integer','parameter_missing','rate_limit'];console.error('[shared sandbox] checkout failed',{stage,stripeCode:allowedCodes.includes(e?.code)?e.code:'other',status:Number.isInteger(e?.statusCode)?e.statusCode:null});return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
+  });
+  // Dedicated frontend: the token is delivered in the URL fragment, then POSTed.
+  // No live sessions, arbitrary redirects, or customer-supplied amounts.
+  router.post('/summary',express.json({limit:'8kb'}),async(req,res)=>{
+    try {
+      if(req.get('Origin')!=='https://telehub.to') return res.sendStatus(403);
+      const id=readToken(req.body?.token,env.SHARED_SANDBOX_TOKEN_SECRET);
+      if(!id)return res.status(403).json({error:'Invalid or expired checkout. Start again from AutoBotsSales.'});
+      const s=await stripe.checkout.sessions.retrieve(id);
+      const pkg=validSession(s);
+      if(!pkg||s.status!=='open'||!s.url||!(await checkLines(s,pkg)))return res.status(410).json({error:'Checkout no longer available.'});
+      const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']});
+      if(price.livemode!==false||!price.active||price.type!=='one_time'||price.currency!=='usd'||price.unit_amount!==pkg.cents||!price.product?.active||price.product.name!==`AutoBotsSales ${pkg.cents} Test Credits`)return res.status(409).json({error:'Test product configuration mismatch.'});
+      const url=new URL(s.url);if(url.origin!=='https://checkout.stripe.com')return res.sendStatus(400);
+      return res.json({merchant:'AutoBotsSales',sandbox:true,currency:'usd',cents:pkg.cents,credits:pkg.cents,checkoutUrl:url.href});
+    }catch(e){return fail(res,e);}
   });
   router.get('/launch',async(req,res)=>{try {const id=readToken(req.query.token,env.SHARED_SANDBOX_TOKEN_SECRET);if(!id)return res.sendStatus(403); const s=await stripe.checkout.sessions.retrieve(id); const pkg=validSession(s);if(!pkg||s.status!=='open'||!s.url)return res.sendStatus(410); const url=new URL(s.url);if(url.origin!=='https://checkout.stripe.com')return res.sendStatus(400);
     const href=url.href.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AutoBotsSales sandbox checkout</title><style>body{font:16px system-ui;max-width:440px;margin:80px auto;padding:24px;color:#172033}a{display:block;background:#172033;color:white;padding:16px;text-align:center;border-radius:8px;text-decoration:none}</style><h1>AutoBotsSales test checkout</h1><p>Hosted on shared infrastructure. Test payment only — no real charge or wallet credit.</p><h2>$${(pkg.cents/100).toFixed(2)}</h2><p>${pkg.cents} simulated credits</p><a href="${href}">Continue to Stripe test checkout</a></html>`);
