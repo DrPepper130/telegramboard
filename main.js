@@ -34,7 +34,7 @@ function readToken(token, secret, now=Date.now()) { try { const [payload, mac, e
 function validSession(s) { const pkg=packages.find(p=>p.id===s?.metadata?.package_id); return s?.livemode===false && s.mode==='payment' && s.metadata?.type===TYPE && typeof s.metadata?.user_id==='string' && s.metadata.user_id.length>0 && s.client_reference_id===s.metadata.user_id && s.currency==='usd' && pkg && s.amount_total===pkg.cents && s.amount_subtotal===pkg.cents ? pkg:null; }
 function paidSession(s) { const pkg=validSession(s); return pkg && s.status==='complete' && s.payment_status==='paid' ? pkg : null; }
 function testPriceChecks(price,pkg) {
-  return {testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`Silver`};
+  return {testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`AutoBotsSales ${pkg.cents} Test Credits`};
 }
 function mount(app, env=process.env) {
   const express=require('express'); const Stripe=require('stripe');
@@ -77,7 +77,7 @@ function mount(app, env=process.env) {
       const checks=testPriceChecks(price,pkg);
       if(!Object.values(checks).every(Boolean)){console.warn('[shared sandbox] test price validation rejected',{orderId,...checks});return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});}
       stage='session_creation';
-      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`https://telehub.to`,cancel_url:`https://telehub.to`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
+      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`https://autobotssales.com/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`https://autobotssales.com/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
       console.info('[shared sandbox] test checkout created',{orderId});
       return res.json({sessionId:session.id,checkoutUrl:`${CHECKOUT_PAGE}#token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
     }catch(e){const allowedCodes=['resource_missing','api_key_expired','account_invalid','permission_denied','parameter_invalid_integer','parameter_missing','rate_limit'];console.error('[shared sandbox] checkout failed',{stage,stripeCode:allowedCodes.includes(e?.code)?e.code:'other',status:Number.isInteger(e?.statusCode)?e.statusCode:null});return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
