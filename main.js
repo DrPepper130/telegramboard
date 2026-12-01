@@ -21,7 +21,7 @@ const crypto = require('node:crypto');
 const ORIGIN = 'https://autobotssales.com';
 const PREFIX = '/api/shared-sandbox';
 const CHECKOUT_PAGE = 'https://telehub.to/checkout';
-const TYPE = 'autobotssales_sandbox_credit_test_v1';
+const TYPE = 'silver_package';
 const packages = [
   { id: "wallet_silver", name: "Silver", cents: 500 },
   { id: "wallet_gold", name: "Gold", cents: 1000 },
@@ -77,7 +77,7 @@ function mount(app, env=process.env) {
       const checks=testPriceChecks(price,pkg);
       if(!Object.values(checks).every(Boolean)){console.warn('[shared sandbox] test price validation rejected',{orderId,...checks});return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});}
       stage='session_creation';
-      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`${ORIGIN}/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`${ORIGIN}/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
+      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`https://telehub.to`,cancel_url:`https://telehub.to`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
       console.info('[shared sandbox] test checkout created',{orderId});
       return res.json({sessionId:session.id,checkoutUrl:`${CHECKOUT_PAGE}#token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
     }catch(e){const allowedCodes=['resource_missing','api_key_expired','account_invalid','permission_denied','parameter_invalid_integer','parameter_missing','rate_limit'];console.error('[shared sandbox] checkout failed',{stage,stripeCode:allowedCodes.includes(e?.code)?e.code:'other',status:Number.isInteger(e?.statusCode)?e.statusCode:null});return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
