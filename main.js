@@ -66,7 +66,7 @@ function mount(app, env=process.env) {
       if(!pkg||!prices[pkg.id]){console.warn('[shared sandbox] test package not configured');return res.status(400).json({error:'Test package not configured'});}
       stage='price_retrieval';console.info('[shared sandbox] authenticated request',{orderId,packageId:pkg.id});
       const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']});
-      const checks={testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`AutoBotsSales ${pkg.cents} Test Credits`};
+      const checks={testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`Silver`};
       if(!Object.values(checks).every(Boolean)){console.warn('[shared sandbox] test price validation rejected',{orderId,...checks});return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});}
       stage='session_creation';
       const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`${ORIGIN}/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`${ORIGIN}/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
