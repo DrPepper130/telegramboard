@@ -34,7 +34,7 @@ function readToken(token, secret, now=Date.now()) { try { const [payload, mac, e
 function validSession(s) { const pkg=packages.find(p=>p.id===s?.metadata?.package_id); return s?.livemode===false && s.mode==='payment' && s.metadata?.type===TYPE && typeof s.metadata?.user_id==='string' && s.metadata.user_id.length>0 && s.client_reference_id===s.metadata.user_id && s.currency==='usd' && pkg && s.amount_total===pkg.cents && s.amount_subtotal===pkg.cents ? pkg:null; }
 function paidSession(s) { const pkg=validSession(s); return pkg && s.status==='complete' && s.payment_status==='paid' ? pkg : null; }
 function testPriceChecks(price,pkg) {
-  return {testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`AutoBotsSales ${pkg.cents} Test Credits`};
+  return {testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`Silver`};
 }
 function mount(app, env=process.env) {
   const express=require('express'); const Stripe=require('stripe');
