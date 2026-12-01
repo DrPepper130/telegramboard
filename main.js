@@ -21,7 +21,7 @@ const crypto = require('node:crypto');
 const ORIGIN = 'https://autobotssales.com';
 const PREFIX = '/api/shared-sandbox';
 const CHECKOUT_PAGE = 'https://telehub.to/checkout';
-const TYPE = 'Silver_Package';
+const TYPE = 'silver_package';
 const packages = [
   { id: "credits_500", name: "Silver", cents: 500 },
   { id: "credits_1000", name: "Gold", cents: 1000 },
