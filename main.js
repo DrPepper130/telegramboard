@@ -55,11 +55,25 @@ function mount(app, env=process.env) {
       return res.sendStatus(200);
     }catch(e){return fail(res,e);}
   });
-  router.post('/checkout',express.json({limit:'8kb'}),async(req,res)=>{try {if(!bridge.verify(req,env.SHARED_BRIDGE_SECRET,'create'))return res.sendStatus(403); const {userId,orderId}=req.body; if(!/^[0-9a-f-]{36}$/i.test(userId||'')||!/^test_[0-9a-f-]{36}$/i.test(orderId||''))return res.sendStatus(400); const pkg=packages.find(p=>p.id===req.body?.packageId); if(!pkg||!prices[pkg.id])return res.status(400).json({error:'Test package not configured'});
-    const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']}); if(price.livemode!==false||!price.active||price.type!=='one_time'||price.currency!=='usd'||price.unit_amount!==pkg.cents||!price.product?.active||price.product.name!==`AutoBotsSales ${pkg.cents} Test Credits`)return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});
-    const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`${ORIGIN}/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`${ORIGIN}/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
-    return res.json({sessionId:session.id,checkoutUrl:`${base}${PREFIX}/launch?token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
-  }catch(e){return fail(res,e);}});
+  router.post('/checkout',express.json({limit:'8kb'}),async(req,res)=>{
+    let stage='bridge_authentication';
+    try {
+      console.info('[shared sandbox] checkout request received');
+      if(!bridge.verify(req,env.SHARED_BRIDGE_SECRET,'create')){console.warn('[shared sandbox] bridge authentication rejected');return res.sendStatus(403);}
+      const {userId,orderId}=req.body;
+      if(!/^[0-9a-f-]{36}$/i.test(userId||'')||!/^test_[0-9a-f-]{36}$/i.test(orderId||'')){console.warn('[shared sandbox] invalid order or customer identifier');return res.sendStatus(400);}
+      const pkg=packages.find(p=>p.id===req.body?.packageId);
+      if(!pkg||!prices[pkg.id]){console.warn('[shared sandbox] test package not configured');return res.status(400).json({error:'Test package not configured'});}
+      stage='price_retrieval';console.info('[shared sandbox] authenticated request',{orderId,packageId:pkg.id});
+      const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']});
+      const checks={testMode:price.livemode===false,activePrice:Boolean(price.active),oneTime:price.type==='one_time',usd:price.currency==='usd',amountMatches:price.unit_amount===pkg.cents,activeProduct:Boolean(price.product?.active),productNameMatches:price.product?.name===`AutoBotsSales ${pkg.cents} Test Credits`};
+      if(!Object.values(checks).every(Boolean)){console.warn('[shared sandbox] test price validation rejected',{orderId,...checks});return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});}
+      stage='session_creation';
+      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`${ORIGIN}/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`${ORIGIN}/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
+      console.info('[shared sandbox] test checkout created',{orderId});
+      return res.json({sessionId:session.id,checkoutUrl:`${base}${PREFIX}/launch?token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
+    }catch(e){const allowedCodes=['resource_missing','api_key_expired','account_invalid','permission_denied','parameter_invalid_integer','parameter_missing','rate_limit'];console.error('[shared sandbox] checkout failed',{stage,stripeCode:allowedCodes.includes(e?.code)?e.code:'other',status:Number.isInteger(e?.statusCode)?e.statusCode:null});return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
+  });
   router.get('/launch',async(req,res)=>{try {const id=readToken(req.query.token,env.SHARED_SANDBOX_TOKEN_SECRET);if(!id)return res.sendStatus(403); const s=await stripe.checkout.sessions.retrieve(id); const pkg=validSession(s);if(!pkg||s.status!=='open'||!s.url)return res.sendStatus(410); const url=new URL(s.url);if(url.origin!=='https://checkout.stripe.com')return res.sendStatus(400);
     const href=url.href.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AutoBotsSales sandbox checkout</title><style>body{font:16px system-ui;max-width:440px;margin:80px auto;padding:24px;color:#172033}a{display:block;background:#172033;color:white;padding:16px;text-align:center;border-radius:8px;text-decoration:none}</style><h1>AutoBotsSales test checkout</h1><p>Hosted on shared infrastructure. Test payment only — no real charge or wallet credit.</p><h2>$${(pkg.cents/100).toFixed(2)}</h2><p>${pkg.cents} simulated credits</p><a href="${href}">Continue to Stripe test checkout</a></html>`);
   }catch(e){return fail(res,e);}});
