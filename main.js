@@ -21,12 +21,14 @@ const crypto = require('node:crypto');
 const ORIGIN = 'https://autobotssales.com';
 const PREFIX = '/api/shared-sandbox';
 const CHECKOUT_PAGE = 'https://telehub.to/checkout';
-const TYPE = 'silver_package';
+const TYPE = 'sandbox_credit_test';
 const packages = [
-  { id: "wallet_silver", name: "Silver", cents: 500 },
-  { id: "wallet_gold", name: "Gold", cents: 1000 },
-  { id: "wallet_sponsor", name: "Sponsor", cents: 10000 }
+  { id: "wallet_silver_5", name: "Silver", cents: 500 },
+  { id: "wallet_gold_10", name: "Gold", cents: 1000 },
+  { id: "wallet_sponsor_100", name: "Sponsor", cents: 10000 }
 ];
+const packageAliases = Object.freeze({credits_500: "wallet_silver_5",   wallet_silver: "wallet_silver_5",   silver: "wallet_silver_5",   credits_1000: "wallet_gold_10",   wallet_gold: "wallet_gold_10",   gold: "wallet_gold_10",   credits_10000: "wallet_sponsor_100",   wallet_sponsor: "wallet_sponsor_100",   sponsor: "wallet_sponsor_100"});
+function findSandboxPackage(id) { return typeof id === "string" ? packages.find(p => p.id === (Object.hasOwn(packageAliases,id) ? packageAliases[id] : id)) : undefined; }
 function sign(value, secret) { return crypto.createHmac('sha256', secret).update(value).digest('hex'); }
 function equal(a,b) { return typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b)); }
 function makeToken(id, secret, now=Date.now()) { const payload = Buffer.from(JSON.stringify({id, exp:now+300000})).toString('base64url'); return `${payload}.${sign(payload,secret)}`; }
@@ -70,14 +72,14 @@ function mount(app, env=process.env) {
       if(!bridge.verify(req,env.SHARED_BRIDGE_SECRET,'create')){console.warn('[shared sandbox] bridge authentication rejected');return res.sendStatus(403);}
       const {userId,orderId}=req.body;
       if(!/^[0-9a-f-]{36}$/i.test(userId||'')||!/^test_[0-9a-f-]{36}$/i.test(orderId||'')){console.warn('[shared sandbox] invalid order or customer identifier');return res.sendStatus(400);}
-      const pkg=packages.find(p=>p.id===req.body?.packageId);
+      const pkg=findSandboxPackage(req.body?.packageId);
       if(!pkg||!prices[pkg.id]){console.warn('[shared sandbox] test package not configured');return res.status(400).json({error:'Test package not configured'});}
       stage='price_retrieval';console.info('[shared sandbox] authenticated request',{orderId,packageId:pkg.id});
       const price=await stripe.prices.retrieve(prices[pkg.id],{expand:['product']});
       const checks=testPriceChecks(price,pkg);
       if(!Object.values(checks).every(Boolean)){console.warn('[shared sandbox] test price validation rejected',{orderId,...checks});return res.status(400).json({error:'Test price must match the actual AutoBotsSales test credit package'});}
       stage='session_creation';
-      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`https://telehub.to`,cancel_url:`https://telehub.to`,metadata:{type:TYPE,user_id:userId,package_id:"rank",order_id:orderId}},{idempotencyKey:orderId});
+      const session=await stripe.checkout.sessions.create({mode:'payment',payment_method_types:['card'],line_items:[{price:price.id,quantity:1}],client_reference_id:userId,success_url:`https://autobotssales.com/add-credits?sandboxSession={CHECKOUT_SESSION_ID}`,cancel_url:`https://autobotssales.com/add-credits`,metadata:{type:TYPE,user_id:userId,package_id:pkg.id,order_id:orderId}},{idempotencyKey:orderId});
       console.info('[shared sandbox] test checkout created',{orderId});
       return res.json({sessionId:session.id,checkoutUrl:`${CHECKOUT_PAGE}#token=${encodeURIComponent(makeToken(session.id,env.SHARED_SANDBOX_TOKEN_SECRET))}`});
     }catch(e){const allowedCodes=['resource_missing','api_key_expired','account_invalid','permission_denied','parameter_invalid_integer','parameter_missing','rate_limit'];console.error('[shared sandbox] checkout failed',{stage,stripeCode:allowedCodes.includes(e?.code)?e.code:'other',status:Number.isInteger(e?.statusCode)?e.statusCode:null});return res.status(502).json({error:'Sandbox request failed; check server configuration'});}
