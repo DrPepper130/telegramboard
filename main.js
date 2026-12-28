@@ -3869,11 +3869,11 @@ app.post("/api/admin/listings/review-approve", async (req, res) => {
         listing.telegram_username || ""
       ),
       telegram_link: cleanString(updates.telegram_link, listing.telegram_link || ""),
-      description: cleanString(updates.description, listing.description || ""),
+      description: cleanString(updates.description, listing.description || "").slice(0, 250),
       long_description: cleanString(
         updates.long_description,
         listing.long_description || ""
-      ),
+      ).slice(0, 2000),
       telegram_description: cleanString(
         updates.telegram_description,
         listing.telegram_description || ""
@@ -7841,12 +7841,12 @@ app.post("/api/listings/claim/verify", async (req, res) => {
         updates.description || listing.description || ""
       )
         .trim()
-        .slice(0, 2000),
+        .slice(0, 250),
       long_description: String(
         updates.long_description || listing.long_description || ""
       )
         .trim()
-        .slice(0, 12000),
+        .slice(0, 2000),
       categories: cleanCategories,
       is_nsfw:
         typeof updates.is_nsfw === "boolean"
@@ -10045,7 +10045,7 @@ function sanitizeAiImportContent(raw, fallback) {
     .trim()
     .slice(0, 95)
 
-  description = capWords(description, 250)
+  description = description.replace(/\s+/g, " ").trim().slice(0, 250)
 
   longDescription = longDescription
     .replace(/\n{3,}/g, "\n\n")
@@ -10148,7 +10148,7 @@ function fallbackImportContent({
 
   return {
     display_name: displayName,
-    description: capWords(description, 250),
+    description: String(description || "").trim().slice(0, 250),
     long_description: longDescription.slice(0, 2000),
     categories,
     is_nsfw: false,
@@ -10275,6 +10275,7 @@ ADULT / NSFW WRITING RULE — CONDITIONAL:
 
 5. Hard storage limits still apply:
 - display_name: maximum 95 characters
+- description: maximum 250 characters (NOT words)
 - long_description: maximum 2000 characters
 - categories: maximum 5 entries
 
