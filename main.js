@@ -19140,6 +19140,86 @@ app.delete("/api/admin/listing-reports/:id", async (req, res) => {
 })
 
 
+
+// ================= PRIVATE CHANNEL SAFETY INTAKE (MANUAL, ADMIN-ONLY) =================
+// Does not log into Telegram, submit join requests, retrieve messages, or download media.
+// Keeps a restricted, auditable queue for legitimate review and reporting.
+const PRIVATE_REVIEW_STATUSES = new Set([
+  'queued', 'access_pending', 'metadata_review', 'needs_review',
+  'reported', 'closed', 'dismissed'
+])
+const PRIVATE_ACCESS_STATUSES = new Set([
+  'unknown', 'inaccessible', 'invitation_pending',
+  'authorized', 'revoked'
+])
+function validatePrivateReviewLink(raw) {
+  if (typeof raw !== 'string' || raw.length > 250) return null
+  const input = raw.trim()
+  if (!/^https:\/\/t\.me\/(?:\+[A-Za-z0-9_-]{8,}|joinchat\/[A-Za-z0-9_-]{8,})$/.test(input)) return null
+  return input
+}
+async function privateMonitorAdmin(req, res) {
+  const user = await getAdminUserFromRequest(req)
+  if (!user) { res.status(403).json({ error: 'Admin access required.' }); return null }
+  return user
+}
+app.get('/api/admin/private-monitor/status', async (req, res) => {
+  try {
+    if (!await privateMonitorAdmin(req, res)) return
+    const { data, error } = await supabaseAdmin.from('private_channel_review_queue')
+      .select('id,invite_url,status,access_status,notes,source,created_at,updated_at,reviewed_at,report_reference')
+      .order('created_at', { ascending: false }).limit(100)
+    if (error) throw error
+    res.set('Cache-Control', 'no-store')
+    return res.json({ ok: true, mode: 'manual_review_only', telegram_account_connected: false,
+      automatic_joining_enabled: false, media_collection_enabled: false, items: data || [] })
+  } catch (error) {
+    console.error('Private monitor status:', error)
+    return res.status(500).json({ error: 'Could not read private channel review queue. Check the SQL migration.' })
+  }
+})
+app.post('/api/admin/private-monitor/queue', async (req, res) => {
+  try {
+    const user = await privateMonitorAdmin(req, res)
+    if (!user) return
+    const invite_url = validatePrivateReviewLink(req.body?.invite_url)
+    if (!invite_url) return res.status(400).json({ error: 'Enter a valid private t.me invite link.' })
+    const notes = String(req.body?.notes || '').trim().slice(0, 1500)
+    const { data, error } = await supabaseAdmin.from('private_channel_review_queue')
+      .upsert({ invite_url, notes, source: 'admin_manual', submitted_by: user.id }, { onConflict: 'invite_url', ignoreDuplicates: true })
+      .select('id,invite_url,status,access_status,notes,created_at').maybeSingle()
+    if (error) throw error
+    return res.status(201).json({ ok: true, item: data, already_queued: !data })
+  } catch (error) {
+    console.error('Private monitor queue:', error)
+    return res.status(500).json({ error: 'Could not add the private channel review item.' })
+  }
+})
+app.patch('/api/admin/private-monitor/queue/:id', async (req, res) => {
+  try {
+    const user = await privateMonitorAdmin(req, res)
+    if (!user) return
+    const status = String(req.body?.status || '')
+    const access_status = String(req.body?.access_status || '')
+    if (!PRIVATE_REVIEW_STATUSES.has(status) || !PRIVATE_ACCESS_STATUSES.has(access_status))
+      return res.status(400).json({ error: 'Invalid review or access status.' })
+    const notes = String(req.body?.notes || '').trim().slice(0, 1500)
+    const report_reference = String(req.body?.report_reference || '').trim().slice(0, 250)
+    const { data, error } = await supabaseAdmin.from('private_channel_review_queue')
+      .update({ status, access_status, notes, report_reference, reviewed_by: user.id,
+        reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .select('id,invite_url,status,access_status,notes,report_reference,reviewed_at').maybeSingle()
+    if (error) throw error
+    if (!data) return res.status(404).json({ error: 'Review item not found.' })
+    return res.json({ ok: true, item: data })
+  } catch (error) {
+    console.error('Private monitor update:', error)
+    return res.status(500).json({ error: 'Could not update the review item.' })
+  }
+})
+// ================= END PRIVATE CHANNEL SAFETY INTAKE =================
+
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`)
 
